@@ -17,11 +17,13 @@ public class LaoNongMinClient implements ClientModInitializer {
     private static final int KEY_F7 = InputConstants.KEY_F7;
     private static final int KEY_F8 = InputConstants.KEY_F8;
     private static final int KEY_F9 = InputConstants.KEY_F9;
+    private static final int KEY_F10 = InputConstants.KEY_F10;
 
     private static KeyMapping pos1Key;
     private static KeyMapping pos2Key;
     private static KeyMapping cropKey;
     private static KeyMapping toggleKey;
+    private static KeyMapping harvestKey;
 
     @Override
     public void onInitializeClient() {
@@ -33,6 +35,8 @@ public class LaoNongMinClient implements ClientModInitializer {
                 "key.laonongmin.crop", KEY_F8, KeyMapping.Category.GAMEPLAY));
         toggleKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.laonongmin.toggle", KEY_F9, KeyMapping.Category.GAMEPLAY));
+        harvestKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.laonongmin.harvest", KEY_F10, KeyMapping.Category.GAMEPLAY));
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (pos1Key.consumeClick()) {
@@ -46,6 +50,9 @@ public class LaoNongMinClient implements ClientModInitializer {
             }
             while (toggleKey.consumeClick()) {
                 ClientFarmer.toggle(client);
+            }
+            while (harvestKey.consumeClick()) {
+                ClientFarmer.toggleHarvest(client);
             }
             ClientFarmer.tick(client);
         });

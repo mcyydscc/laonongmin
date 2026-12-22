@@ -18,8 +18,13 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CropBlock;
+import net.minecraft.world.level.block.NetherWartBlock;
+import net.minecraft.world.level.block.PitcherCropBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -40,6 +45,10 @@ import java.util.Map;
  *    inventory clicks when needed);
  *  - right-click the farmland (ordinary use-item-on packet) up to RATE times per tick.
  * Non-farmland blocks are never considered. Already planted cells are not air and are skipped.
+ *
+ * Independent auto-harvest (F10): breaks only fully mature crops inside the same selection and in
+ * reach, using the currently held main-hand item. It never switches the hotbar slot. Immature crops
+ * are ignored. Melon/pumpkin fruits are included; their stems are not.
  */
 public final class ClientFarmer {
     /** Attempts per client tick. Four keeps up with normal walking speed. */
@@ -56,8 +65,12 @@ public final class ClientFarmer {
     private static ResourceKey<Level> dimension;
     private static int cropIndex = 0;
     private static boolean active = false;
+    private static boolean harvestActive = false;
     private static boolean waitingForSeeds = false;
     private static int lastCandidateCount = -1;
+    private static int lastHarvestCount = -1;
+    /** Vanilla destroy-progress target that is currently being broken (matters for melon/pumpkin). */
+    private static BlockPos harvestBreaking = null;
     private static int tickCounter = 0;
     /** crop position -> game time before which we must not try it again */
     private static final Map<Long, Integer> COOLDOWN = new HashMap<>();
@@ -77,8 +90,11 @@ public final class ClientFarmer {
         dimension = null;
         cropIndex = 0;
         active = false;
+        harvestActive = false;
         waitingForSeeds = false;
         lastCandidateCount = -1;
+        lastHarvestCount = -1;
+        harvestBreaking = null;
         COOLDOWN.clear();
         tickCounter = 0;
     }
@@ -105,6 +121,8 @@ public final class ClientFarmer {
             pos2 = null;
             dimension = currentDim;
             active = false;
+            harvestActive = false;
+            harvestBreaking = null;
         }
         BlockPos pos = player.blockPosition().immutable();
         if (corner == 1) {
@@ -113,6 +131,7 @@ public final class ClientFarmer {
             pos2 = pos;
         }
         lastCandidateCount = -1;
+        lastHarvestCount = -1;
         showOverlay(mc, "角点 " + corner + " 已设在 " + coords(pos) + "（你脚所在的格）");
     }
 
@@ -136,6 +155,7 @@ public final class ClientFarmer {
         }
         if (active) {
             active = false;
+            lastCandidateCount = -1;
             showOverlay(mc, "自动补种已关闭");
             return;
         }
@@ -153,6 +173,34 @@ public final class ClientFarmer {
         showOverlay(mc, "自动补种已开启：" + crop.displayName() + "，只种选区内的空耕地；你正常走动即可");
     }
 
+    public static void toggleHarvest(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            return;
+        }
+        if (harvestActive) {
+            harvestActive = false;
+            lastHarvestCount = -1;
+            if (harvestBreaking != null && mc.gameMode != null) {
+                mc.gameMode.stopDestroyBlock();
+            }
+            harvestBreaking = null;
+            showOverlay(mc, "自动收获已关闭");
+            return;
+        }
+        if (!hasRegion()) {
+            showOverlay(mc, "先框选区域：站在农田一角和另一角，分别按 F6、F7");
+            return;
+        }
+        if (!regionInCurrentDimension(player)) {
+            showOverlay(mc, "选区在另一个维度，请重新按 F6、F7 框选");
+            return;
+        }
+        harvestActive = true;
+        harvestBreaking = null;
+        showOverlay(mc, "自动收获已开启：只收选区内的成熟作物，使用当前手里的东西；没成熟的不收");
+    }
+
     // ------------------------------------------------------------------ tick loop
 
     public static void tick(Minecraft mc) {
@@ -161,7 +209,7 @@ public final class ClientFarmer {
         if (player == null || mc.level == null || mc.gameMode == null) {
             return;
         }
-        if (!active) {
+        if (!active && !harvestActive) {
             return;
         }
         // Pause while any GUI (inventory/chest/chat/pause) is open. Chat input also never causes
@@ -177,14 +225,31 @@ public final class ClientFarmer {
             return;
         }
 
+        int gameTime = (int) mc.level.getGameTime();
+        // Drop expired cooldown entries.
+        COOLDOWN.entrySet().removeIf(e -> e.getValue() <= gameTime);
+
+        // Harvest first, so if auto-plant is also enabled it can replant harvested cells.
+        if (harvestActive) {
+            harvestNearby(mc, player, gameTime);
+        } else {
+            lastHarvestCount = -1;
+            harvestBreaking = null;
+        }
+        if (active) {
+            plantNearby(mc, player, gameTime);
+        } else {
+            lastCandidateCount = -1;
+        }
+
+        periodicOverlay(mc, player);
+    }
+
+    private static void plantNearby(Minecraft mc, LocalPlayer player, int gameTime) {
         List<Candidate> candidates = findCandidates(mc, player);
         lastCandidateCount = candidates.size();
         int attempted = 0;
         CropType crop = crop();
-        int gameTime = (int) mc.level.getGameTime();
-
-        // Drop expired cooldown entries.
-        COOLDOWN.entrySet().removeIf(e -> e.getValue() <= gameTime);
 
         for (Candidate candidate : candidates) {
             if (attempted >= RATE) {
@@ -214,8 +279,55 @@ public final class ClientFarmer {
             attempted++;
             waitingForSeeds = countSeeds(player.getInventory(), crop()) <= 0;
         }
+    }
 
-        periodicOverlay(mc, player);
+    /**
+     * Breaks fully mature crops in the selection using the currently held item. The hotbar slot is
+     * never changed here. Vanilla destroy-progress is used, so instantly-breakable crops finish in
+     * one call and melon/pumpkin fruits are mined over several ticks.
+     */
+    private static void harvestNearby(Minecraft mc, LocalPlayer player, int gameTime) {
+        for (int pass = 0; pass < RATE && mc.gui.screen() == null; pass++) {
+            List<HarvestTarget> targets = findHarvestTargets(mc, player);
+            lastHarvestCount = targets.size();
+            if (targets.isEmpty()) {
+                if (harvestBreaking != null && mc.gameMode != null) {
+                    mc.gameMode.stopDestroyBlock();
+                    harvestBreaking = null;
+                }
+                break;
+            }
+
+            boolean currentStillValid = false;
+            if (harvestBreaking != null) {
+                for (HarvestTarget target : targets) {
+                    if (target.pos().equals(harvestBreaking)) {
+                        currentStillValid = true;
+                        break;
+                    }
+                }
+            }
+            if (!currentStillValid) {
+                if (harvestBreaking != null && mc.gameMode != null) {
+                    mc.gameMode.stopDestroyBlock();
+                }
+                harvestBreaking = targets.get(0).pos();
+            }
+
+            BlockPos pos = harvestBreaking;
+            boolean started = mc.gameMode.continueDestroyBlock(pos, Direction.UP);
+            if (started) {
+                player.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, false);
+            }
+
+            if (isMatureCrop(mc.level.getBlockState(pos))) {
+                // Still breaking (melon/pumpkin need mining progress, or the server rejected the break).
+                break;
+            }
+
+            COOLDOWN.put(pos.asLong(), gameTime + FAIL_RETRY_TICKS);
+            harvestBreaking = null;
+        }
     }
 
     private static void periodicOverlay(Minecraft mc, LocalPlayer player) {
@@ -299,6 +411,91 @@ public final class ClientFarmer {
             return false;
         }
         return mc.level.getBlockState(cropPos.below()).is(Blocks.FARMLAND);
+    }
+
+    // ------------------------------------------------------------------ harvest target search
+
+    private record HarvestTarget(BlockPos pos, double distSq) {
+    }
+
+    private static List<HarvestTarget> findHarvestTargets(Minecraft mc, LocalPlayer player) {
+        List<HarvestTarget> out = new ArrayList<>();
+        lastHarvestCount = 0;
+        if (!hasRegion() || mc.level == null) {
+            return out;
+        }
+        int minX = Math.min(pos1.getX(), pos2.getX());
+        int maxX = Math.max(pos1.getX(), pos2.getX());
+        int minY = Math.min(pos1.getY(), pos2.getY());
+        int maxY = Math.max(pos1.getY(), pos2.getY());
+        int minZ = Math.min(pos1.getZ(), pos2.getZ());
+        int maxZ = Math.max(pos1.getZ(), pos2.getZ());
+
+        Vec3 eye = player.getEyePosition();
+        double reach = Math.min(MAX_REACH, player.blockInteractionRange()) - 0.10;
+        if (reach <= 0.5) {
+            return out;
+        }
+        double reachSq = reach * reach;
+        int ex = (int) Math.floor(eye.x());
+        int ey = (int) Math.floor(eye.y());
+        int ez = (int) Math.floor(eye.z());
+
+        int x0 = Math.max(minX, ex - 5);
+        int x1 = Math.min(maxX, ex + 5);
+        int y0 = Math.max(minY - 1, ey - Y_PAD);
+        int y1 = Math.min(maxY + 1, ey + Y_PAD);
+        int z0 = Math.max(minZ, ez - 5);
+        int z1 = Math.min(maxZ, ez + 5);
+
+        for (int x = x0; x <= x1; x++) {
+            for (int z = z0; z <= z1; z++) {
+                for (int y = y0; y <= y1; y++) {
+                    BlockPos pos = new BlockPos(x, y, z);
+                    if (COOLDOWN.containsKey(pos.asLong())) {
+                        continue;
+                    }
+                    double dx = x + 0.5 - eye.x();
+                    double dy = y + 0.5 - eye.y();
+                    double dz = z + 0.5 - eye.z();
+                    double distSq = dx * dx + dy * dy + dz * dz;
+                    if (distSq > reachSq) {
+                        continue;
+                    }
+                    if (isMatureCrop(mc.level.getBlockState(pos))) {
+                        out.add(new HarvestTarget(pos.immutable(), distSq));
+                    }
+                }
+            }
+        }
+        out.sort(Comparator.comparingDouble(HarvestTarget::distSq));
+        return out;
+    }
+
+    /**
+     * True only for fully mature, harvestable crop blocks. Immature crop stages return false.
+     * Supported: wheat, carrots, potatoes, beetroots (CropBlock#isMaxAge), mature torchflower
+     * (Blocks.TORCHFLOWER), lower half of a fully grown pitcher crop (age 4), nether wart (age 3),
+     * and natural melon/pumpkin fruit blocks. Stems are intentionally not broken.
+     */
+    private static boolean isMatureCrop(BlockState state) {
+        Block block = state.getBlock();
+        if (block instanceof CropBlock crop) {
+            // Covers wheat, carrots, potatoes, beetroots. TorchflowerCropBlock can never reach its
+            // virtual max age here: it turns into Blocks.TORCHFLOWER instead.
+            return crop.isMaxAge(state);
+        }
+        if (block == Blocks.TORCHFLOWER) {
+            return true;
+        }
+        if (block == Blocks.PITCHER_CROP) {
+            return state.getValue(PitcherCropBlock.HALF) == DoubleBlockHalf.LOWER
+                    && state.getValue(PitcherCropBlock.AGE) >= PitcherCropBlock.MAX_AGE;
+        }
+        if (block == Blocks.NETHER_WART) {
+            return state.getValue(NetherWartBlock.AGE) >= 3;
+        }
+        return block == Blocks.MELON || block == Blocks.PUMPKIN;
     }
 
     // ------------------------------------------------------------------ actual planting
@@ -473,16 +670,29 @@ public final class ClientFarmer {
     private static String statusText(LocalPlayer player) {
         CropType crop = crop();
         int seeds = countSeeds(player.getInventory(), crop);
-        String state;
+        String plantState;
         if (!active) {
-            state = "已关闭";
+            plantState = "种植关";
         } else if (seeds <= 0) {
-            state = "缺" + crop.seedName() + "，已暂停";
+            plantState = "缺" + crop.seedName() + "暂停";
         } else {
-            state = "自动补种中";
+            plantState = "种植中";
         }
-        String near = lastCandidateCount >= 0 ? " | 可种 " + lastCandidateCount : "";
-        return "老农民 | " + selectionText(player) + near + " | 作物 " + crop.displayName() + " | " + state + " | 种子 " + seeds;
+        String harvestState = harvestActive ? "收获中" : "收获关";
+
+        StringBuilder near = new StringBuilder();
+        if (lastCandidateCount >= 0) {
+            near.append("可种 ").append(lastCandidateCount);
+        }
+        if (harvestActive && lastHarvestCount >= 0) {
+            if (near.length() > 0) {
+                near.append(' ');
+            }
+            near.append("可收 ").append(lastHarvestCount);
+        }
+        String nearPart = near.length() > 0 ? " | " + near : "";
+        return "老农民 | " + selectionText(player) + nearPart + " | 作物 " + crop.displayName()
+                + " | " + plantState + " | " + harvestState + " | 种子 " + seeds;
     }
 
     private static void showOverlay(Minecraft mc, String detail) {
