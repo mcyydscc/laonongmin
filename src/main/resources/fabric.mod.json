@@ -1,0 +1,20 @@
+{
+    "schemaVersion": 1,
+    "id": "laonongmin",
+    "version": "${version}",
+    "name": "老农民插件",
+    "description": "客户端自动补种：自己走动，模组只在你附近种。框选区域、切换作物，只种选区内的空耕地（耕地+上方空气），自动从背包把种子拿到手上并种植；纯客户端 Fabric 模组，使用原版发包，可直接用在没装模组的服务器。",
+    "authors": ["老农民"],
+    "license": "MIT",
+    "icon": "assets/laonongmin/icon.png",
+    "environment": "client",
+    "entrypoints": {
+        "client": ["cn.laonongmin.client.LaoNongMinClient"]
+    },
+    "depends": {
+        "fabricloader": ">=0.19.5",
+        "minecraft": "~26.3",
+        "java": ">=25",
+        "fabric-api": "*"
+    }
+}
