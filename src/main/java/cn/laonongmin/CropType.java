@@ -7,8 +7,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * All vanilla crops that can be planted on farmland.
- * Nether wart is intentionally absent because it requires soul sand, not farmland.
+ * All vanilla crops this mod can plant.
+ * Farmland crops use farmland as their substrate; nether wart uses soul sand.
  */
 public enum CropType {
     WHEAT("wheat", "小麦", "小麦种子", Items.WHEAT_SEEDS, Blocks.WHEAT),
@@ -18,7 +18,8 @@ public enum CropType {
     TORCHFLOWER("torchflower", "火把花", "火把花种子", Items.TORCHFLOWER_SEEDS, Blocks.TORCHFLOWER_CROP),
     PITCHER("pitcher", "瓶子草", "瓶子草荚果", Items.PITCHER_POD, Blocks.PITCHER_CROP),
     MELON("melon", "西瓜", "西瓜种子", Items.MELON_SEEDS, Blocks.MELON_STEM),
-    PUMPKIN("pumpkin", "南瓜", "南瓜种子", Items.PUMPKIN_SEEDS, Blocks.PUMPKIN_STEM);
+    PUMPKIN("pumpkin", "南瓜", "南瓜种子", Items.PUMPKIN_SEEDS, Blocks.PUMPKIN_STEM),
+    NETHER_WART("nether_wart", "下界疣", "下界疣", Items.NETHER_WART, Blocks.NETHER_WART);
 
     private final String id;
     private final String displayName;
@@ -53,6 +54,11 @@ public enum CropType {
     /** Freshly planted block state (age 0). */
     public BlockState plantedState() {
         return cropBlock.defaultBlockState();
+    }
+
+    /** Nether wart is planted on soul sand; all other crops in this enum need farmland. */
+    public boolean needsSoulSand() {
+        return this == NETHER_WART;
     }
 
     public static CropType byId(String id) {

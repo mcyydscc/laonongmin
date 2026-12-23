@@ -40,7 +40,8 @@ import java.util.Map;
  * works while connected to a vanilla / unmodded server.
  *
  * Flow per client tick while enabled:
- *  - look for farmland blocks inside the selected cuboid that have air above and are within reach;
+ *  - look for the chosen crop's substrate (farmland, or soul sand for nether wart) inside the
+ *    selected cuboid that has air above and is within reach;
  *  - make sure the chosen seed is held in the main hand (moving it from the backpack with normal
  *    inventory clicks when needed);
  *  - right-click the farmland (ordinary use-item-on packet) up to RATE times per tick.
@@ -270,7 +271,7 @@ public final class ClientFarmer {
 
             BlockPos cropPos = candidate.pos();
             // Re-check right before use: the block may have changed while earlier attempts in this tick ran.
-            if (!isPlantable(mc, cropPos)) {
+            if (!isPlantable(mc, cropPos, nowCrop)) {
                 continue;
             }
 
@@ -390,7 +391,7 @@ public final class ClientFarmer {
                     if (distSq > reachSq) {
                         continue;
                     }
-                    if (!isPlantable(mc, cropPos)) {
+                    if (!isPlantable(mc, cropPos, crop())) {
                         continue;
                     }
                     out.add(new Candidate(cropPos.immutable(), distSq));
@@ -401,8 +402,11 @@ public final class ClientFarmer {
         return out;
     }
 
-    /** Requirement: only farmland with an air block directly above it. Everything else is skipped. */
-    private static boolean isPlantable(Minecraft mc, BlockPos cropPos) {
+    /**
+     * Requirement: an air block directly above the correct substrate for the chosen crop.
+     * Normal crops require farmland; nether wart requires soul sand. Everything else is skipped.
+     */
+    private static boolean isPlantable(Minecraft mc, BlockPos cropPos, CropType crop) {
         if (mc.level == null) {
             return false;
         }
@@ -410,7 +414,8 @@ public final class ClientFarmer {
         if (!above.isAir()) {
             return false;
         }
-        return mc.level.getBlockState(cropPos.below()).is(Blocks.FARMLAND);
+        Block substrate = crop.needsSoulSand() ? Blocks.SOUL_SAND : Blocks.FARMLAND;
+        return mc.level.getBlockState(cropPos.below()).is(substrate);
     }
 
     // ------------------------------------------------------------------ harvest target search
