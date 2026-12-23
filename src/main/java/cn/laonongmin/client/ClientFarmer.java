@@ -9,6 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Inventory;
@@ -25,6 +26,7 @@ import net.minecraft.world.level.block.NetherWartBlock;
 import net.minecraft.world.level.block.PitcherCropBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -404,7 +406,10 @@ public final class ClientFarmer {
 
     /**
      * Requirement: an air block directly above the correct substrate for the chosen crop.
-     * Normal crops require farmland; nether wart requires soul sand. Everything else is skipped.
+     * Normal crops require farmland; nether wart requires soul sand; sugar cane requires dirt,
+     * grass block, or sand with water horizontally adjacent to that substrate block (vanilla rule:
+     * the water must be at the same Y as the substrate, not one block higher/lower). Everything
+     * else in the selection is skipped.
      */
     private static boolean isPlantable(Minecraft mc, BlockPos cropPos, CropType crop) {
         if (mc.level == null) {
@@ -414,8 +419,25 @@ public final class ClientFarmer {
         if (!above.isAir()) {
             return false;
         }
-        Block substrate = crop.needsSoulSand() ? Blocks.SOUL_SAND : Blocks.FARMLAND;
-        return mc.level.getBlockState(cropPos.below()).is(substrate);
+        BlockPos substratePos = cropPos.below();
+        BlockState below = mc.level.getBlockState(substratePos);
+        if (crop.needsSoulSand()) {
+            return below.is(Blocks.SOUL_SAND);
+        }
+        if (crop.needsWaterAdjacent()) {
+            // Explicitly only dirt / grass block / sand. Farmland, coarse dirt, mud, soul sand, etc. are skipped.
+            if (!below.is(Blocks.DIRT) && !below.is(Blocks.GRASS_BLOCK) && !below.is(Blocks.SAND)) {
+                return false;
+            }
+            for (Direction direction : Direction.Plane.HORIZONTAL) {
+                FluidState fluid = mc.level.getFluidState(substratePos.relative(direction));
+                if (fluid.is(FluidTags.WATER)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return below.is(Blocks.FARMLAND);
     }
 
     // ------------------------------------------------------------------ harvest target search
@@ -448,8 +470,10 @@ public final class ClientFarmer {
 
         int x0 = Math.max(minX, ex - 5);
         int x1 = Math.min(maxX, ex + 5);
+        // +2 on the top end so the second block of a sugar cane column is still seen when the
+        // selection was made one block lower (e.g. at the substrate layer).
         int y0 = Math.max(minY - 1, ey - Y_PAD);
-        int y1 = Math.min(maxY + 1, ey + Y_PAD);
+        int y1 = Math.min(maxY + 2, ey + Y_PAD + 1);
         int z0 = Math.max(minZ, ez - 5);
         int z1 = Math.min(maxZ, ez + 5);
 
@@ -467,7 +491,23 @@ public final class ClientFarmer {
                     if (distSq > reachSq) {
                         continue;
                     }
-                    if (isMatureCrop(mc.level.getBlockState(pos))) {
+                    BlockState harvestState = mc.level.getBlockState(pos);
+                    boolean target = false;
+                    if (harvestState.is(Blocks.SUGAR_CANE)) {
+                        // Sugar cane: only the SECOND block from the bottom of a 2+ tall column is
+                        // targeted. Breaking it keeps the bottom block and drops everything above.
+                        // A single-block cane has no such block and is never touched.
+                        if (mc.level.getBlockState(pos.below()).is(Blocks.SUGAR_CANE)
+                                && !mc.level.getBlockState(pos.below(2)).is(Blocks.SUGAR_CANE)) {
+                            int bottomY = y - 1;
+                            if (bottomY >= minY - 1 && bottomY <= maxY + 1) {
+                                target = true;
+                            }
+                        }
+                    } else if (y >= minY - 1 && y <= maxY + 1 && isMatureCrop(harvestState)) {
+                        target = true;
+                    }
+                    if (target) {
                         out.add(new HarvestTarget(pos.immutable(), distSq));
                     }
                 }
@@ -482,6 +522,8 @@ public final class ClientFarmer {
      * Supported: wheat, carrots, potatoes, beetroots (CropBlock#isMaxAge), mature torchflower
      * (Blocks.TORCHFLOWER), lower half of a fully grown pitcher crop (age 4), nether wart (age 3),
      * and natural melon/pumpkin fruit blocks. Stems are intentionally not broken.
+     * Sugar cane is handled separately in findHarvestTargets (harvest everything above the bottom
+     * block, leaving the bottom block in place).
      */
     private static boolean isMatureCrop(BlockState state) {
         Block block = state.getBlock();

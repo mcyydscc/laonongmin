@@ -8,7 +8,8 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /**
  * All vanilla crops this mod can plant.
- * Farmland crops use farmland as their substrate; nether wart uses soul sand.
+ * Farmland crops use farmland; nether wart uses soul sand; sugar cane uses dirt / grass / sand
+ * next to water.
  */
 public enum CropType {
     WHEAT("wheat", "小麦", "小麦种子", Items.WHEAT_SEEDS, Blocks.WHEAT),
@@ -19,7 +20,8 @@ public enum CropType {
     PITCHER("pitcher", "瓶子草", "瓶子草荚果", Items.PITCHER_POD, Blocks.PITCHER_CROP),
     MELON("melon", "西瓜", "西瓜种子", Items.MELON_SEEDS, Blocks.MELON_STEM),
     PUMPKIN("pumpkin", "南瓜", "南瓜种子", Items.PUMPKIN_SEEDS, Blocks.PUMPKIN_STEM),
-    NETHER_WART("nether_wart", "下界疣", "下界疣", Items.NETHER_WART, Blocks.NETHER_WART);
+    NETHER_WART("nether_wart", "下界疣", "下界疣", Items.NETHER_WART, Blocks.NETHER_WART),
+    SUGAR_CANE("sugar_cane", "甘蔗", "甘蔗", Items.SUGAR_CANE, Blocks.SUGAR_CANE);
 
     private final String id;
     private final String displayName;
@@ -56,9 +58,14 @@ public enum CropType {
         return cropBlock.defaultBlockState();
     }
 
-    /** Nether wart is planted on soul sand; all other crops in this enum need farmland. */
+    /** Nether wart is planted on soul sand. */
     public boolean needsSoulSand() {
         return this == NETHER_WART;
+    }
+
+    /** Sugar cane is planted on dirt / grass block / sand with water horizontally adjacent to that substrate. */
+    public boolean needsWaterAdjacent() {
+        return this == SUGAR_CANE;
     }
 
     public static CropType byId(String id) {
